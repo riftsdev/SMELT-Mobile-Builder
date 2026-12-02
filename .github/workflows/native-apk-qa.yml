@@ -1,4 +1,4 @@
-name: Native APK verifier - certificate fix
+name: Native APK verifier - persistent key
 on:
   workflow_dispatch:
   push:
@@ -26,7 +26,9 @@ jobs:
       - name: Verify APK with Android SDK
         run: |
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
-          "$BT/apksigner" verify --min-sdk-version 24 --verbose --print-certs QA.apk
+          "$BT/apksigner" verify --min-sdk-version 24 --verbose --print-certs QA.apk | tee /tmp/cert1.txt
+          "$BT/apksigner" verify --min-sdk-version 24 --verbose --print-certs QA-update.apk | tee /tmp/cert2.txt
+          diff <(grep "certificate SHA-256 digest" /tmp/cert1.txt) <(grep "certificate SHA-256 digest" /tmp/cert2.txt)
           "$BT/zipalign" -c -v 4 QA.apk > /tmp/zipalign.txt
           "$BT/aapt" dump badging QA.apk | tee /tmp/badging.txt
           grep -F "package: name='com.smelt.qa' versionCode='2' versionName='1.2.3'" /tmp/badging.txt
@@ -34,4 +36,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Native-APK-QA
-          path: QA.apk
+          path: |
+            QA.apk
+            QA-update.apk
