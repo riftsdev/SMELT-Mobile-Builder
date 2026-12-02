@@ -59,9 +59,9 @@ const ENGINE=function engine(){
   const hashes=[];for(const section of sections){for(let i=0;i<section.size;i+=1048576){const b=new Uint8Array(await section.slice(i,i+1048576).arrayBuffer());hashes.push(await sha(cat(one(0xa5),u32(b.length),b)))}}
   return sha(cat(one(0x5a),u32(hashes.length),...hashes))
  }
- async function sign(entries){
+ async function sign(entries,id){
   const zip=aligned(entries),d=await digest([zip.body,zip.central,new Blob([zip.end])]);status('Gerando chave local e assinatura APK v2...');
-  const keys=await crypto.subtle.generateKey(algorithm,false,['sign','verify']),spki=new Uint8Array(await crypto.subtle.exportKey('spki',keys.publicKey)),cert=await certificate(keys,spki),alg=u32(0x0103);
+  const {keys,spki,cert}=await signingIdentity(id),alg=u32(0x0103);$('apkKeyFingerprint').textContent='SHA-256 do certificado: '+hex(await sha(cert));
   const signed=cat(lp(lp(cat(alg,lp(d)))),lp(lp(cert)),lp(new Uint8Array()));
   const sig=new Uint8Array(await crypto.subtle.sign(algorithm.name,keys.privateKey,signed));Z.ok(await crypto.subtle.verify(algorithm.name,keys.publicKey,sig,signed),'Assinatura não passou na verificação local.');
   const signer=cat(lp(signed),lp(lp(cat(alg,lp(sig)))),lp(spki)),value=lp(lp(signer)),pair=cat(u64(value.length+4),u32(0x7109871a),value),size=pair.length+24,block=cat(u64(size),pair,u64(size),enc.encode('APK Sig Block 42'));
@@ -80,10 +80,46 @@ const ENGINE=function engine(){
   const out=cat(b.slice(0,8),head,...offsets,data,rest);new DataView(out.buffer).setUint32(4,out.length,true);return out
  }
  function resources(b,id){const v=new DataView(b.buffer,b.byteOffset,b.byteLength);let p=v.getUint16(2,true),found=false;while(p<b.length){const type=v.getUint16(p,true),sz=v.getUint32(p+4,true);Z.ok(sz>=8&&p+sz<=b.length,'Tabela de recursos inválida.');if(type===0x200){const old=new TextDecoder('utf-16le').decode(b.subarray(p+12,p+268)).split('\0')[0];if(old==='com.smelt.demo'){b.fill(0,p+12,p+268);for(let i=0;i<id.length;i++)v.setUint16(p+12+i*2,id.charCodeAt(i),true);found=true}}p+=sz}Z.ok(found,'Pacote de recursos inesperado.');return b}
+ const signingIdentity=(function keyFunctions(){
+ let keyBackupURL=null;
+ const mode=$('apkKeyMode');
+ mode.onchange=()=>{$('apkKeyFields').hidden=mode.value==='temporary';$('apkKeyImport').hidden=mode.value!=='import'};
+ const encode=b=>{let out='';for(let i=0;i<b.length;i+=4096)out+=String.fromCharCode(...b.subarray(i,i+4096));return btoa(out)};
+ const decode=(s,max)=>{Z.ok(typeof s==='string'&&s.length<=Math.ceil(max/3)*4+4&&/^[A-Za-z0-9+/]+={0,2}$/.test(s),'Backup inválido.');const b=Uint8Array.from(atob(s),c=>c.charCodeAt(0));Z.ok(b.length<=max,'Backup inválido.');return b};
+ async function derive(password,salt){const material=await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations:600000},material,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
+ return async function signingIdentity(id){
+  const mode=$('apkKeyMode').value||'temporary',password=$('apkKeyPassword').value;
+  if(mode==='temporary'){const keys=await crypto.subtle.generateKey(algorithm,false,['sign','verify']),spki=new Uint8Array(await crypto.subtle.exportKey('spki',keys.publicKey));return {keys,spki,cert:await certificate(keys,spki)}}
+  Z.ok(password.length>=12&&password.length<=200,'Use uma senha de backup com 12 a 200 caracteres.');
+  const aad=enc.encode('SMELT-KEY-V1:'+id);
+  if(mode==='new'){
+   const keys=await crypto.subtle.generateKey(algorithm,true,['sign','verify']),spki=new Uint8Array(await crypto.subtle.exportKey('spki',keys.publicKey)),cert=await certificate(keys,spki),pkcs8=new Uint8Array(await crypto.subtle.exportKey('pkcs8',keys.privateKey));
+   const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
+   try{const payload=enc.encode(JSON.stringify({private:encode(pkcs8),public:encode(spki),certificate:encode(cert)})),cipher=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad},await derive(password,salt),payload));payload.fill(0);
+   const backup=new Blob([JSON.stringify({format:'smelt-key-v1',appId:id,salt:encode(salt),iv:encode(iv),cipher:encode(cipher)})],{type:'application/octet-stream'});
+   if(keyBackupURL)URL.revokeObjectURL(keyBackupURL);keyBackupURL=URL.createObjectURL(backup);const a=$('apkKeyBackup');a.href=keyBackupURL;a.download=id+'.smeltkey';a.hidden=false;
+   return {keys,spki,cert}
+   }finally{pkcs8.fill(0)}
+  }
+  Z.ok(mode==='import','Modo de assinatura inválido.');const f=$('apkKeyFile').files[0];Z.ok(f&&f.size<=16384,'Selecione o backup .smeltkey correto.');
+  try{const data=JSON.parse(await f.text());Z.ok(data.format==='smelt-key-v1'&&data.appId===id,'Backup pertence a outro identificador.');const salt=decode(data.salt,16),iv=decode(data.iv,12);Z.ok(salt.length===16&&iv.length===12,'Backup inválido.');
+   const plain=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv,additionalData:aad},await derive(password,salt),decode(data.cipher,12288)));
+   try{const obj=JSON.parse(new TextDecoder().decode(plain)),spki=decode(obj.public,1024),cert=decode(obj.certificate,4096),pk=decode(obj.private,4096);try{
+    const privateKey=await crypto.subtle.importKey('pkcs8',pk,algorithm,false,['sign']),publicKey=await crypto.subtle.importKey('spki',spki,algorithm,false,['verify']);return {keys:{privateKey,publicKey},spki,cert}
+   }finally{pk.fill(0)}}finally{plain.fill(0)}
+  }catch{throw Error('Backup inválido, senha incorreta ou identificador diferente.')}
+ }
+})();
+ const createIcons=async function icons(){
+ const f=$('apkIcon').files[0];if(!f)return [];
+ Z.ok(f.size<=4*1048576,'Ícone acima de 4 MiB.');const bytes=new Uint8Array(await f.arrayBuffer());Z.ok(bytes.length>=24&&[137,80,78,71,13,10,26,10].every((x,i)=>bytes[i]===x),'Use PNG válido.');
+ const v=new DataView(bytes.buffer),w=v.getUint32(16),h=v.getUint32(20);Z.ok(w===h&&w>=128&&w<=2048,'O ícone deve ser quadrado, de 128 a 2048 pixels.');
+ const url=URL.createObjectURL(new Blob([bytes],{type:'image/png'}));try{const image=await new Promise((resolve,reject)=>{const i=new Image();i.onload=()=>resolve(i);i.onerror=()=>reject(Error('Não foi possível ler o ícone.'));i.src=url});const result=[];for(const [density,size] of [['mdpi',48],['hdpi',72],['xhdpi',96],['xxhdpi',144],['xxxhdpi',192]]){for(const [file,n] of [['ic_launcher',size],['ic_launcher_round',size],['ic_launcher_foreground',Math.round(size*2.25)]]){const canvas=document.createElement('canvas');canvas.width=canvas.height=n;const ctx=canvas.getContext('2d');ctx.clearRect(0,0,n,n);if(file!=='ic_launcher_foreground'){ctx.fillStyle='#101316';ctx.fillRect(0,0,n,n);ctx.drawImage(image,0,0,n,n)}else{const inset=Math.round(n*.19);ctx.drawImage(image,inset,inset,n-2*inset,n-2*inset)}const png=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));Z.ok(png,'Erro ao gerar ícone.');result.push(Z.stored('res/mipmap-'+density+'-v4/'+file+'.png',new Uint8Array(await png.arrayBuffer())))}}return result}finally{URL.revokeObjectURL(url)}
+};
  const baseHash='61a28dfa36011c2f600a61accfbeb73f2f56bf056706cd22b8f589bc1a806d25';let base=null,busy=false,output=null;
- async function setBase(b){Z.ok(b.length<=8*1048576&&hex(await sha(b))===baseHash,'Base APK incorreta.');const e=Z.read(b);Z.ok(e.some(x=>x.name==='AndroidManifest.xml')&&e.some(x=>x.name==='resources.arsc'),'APK base inválido.');base=e;$('apkBaseState').textContent='Base oficial verificada.';$('apkBuild').disabled=busy}
+ async function setBase(b){Z.ok(b.length<=8*1048576&&hex(await sha(b))===baseHash,'Base APK incorreta.');const e=Z.read(b);Z.ok(e.some(x=>x.name==='AndroidManifest.xml')&&e.some(x=>x.name==='resources.arsc'),'APK base inválido.');base=e;$('apkBaseState').textContent='Base oficial verificada.';$('apkBaseManual').open=false;$('apkBuild').disabled=busy}
  $('apkBase').onchange=async()=>{const f=$('apkBase').files[0];if(!f)return;try{Z.ok(f.size<=8*1048576,'Base muito grande.');await setBase(new Uint8Array(await f.arrayBuffer()))}catch(e){status(e.message)}};
- (async()=>{try{const r=await fetch('/native-builder/base.apk');if(r.ok){await setBase(new Uint8Array(await r.arrayBuffer()));return}}catch{}if(!base)$('apkBaseState').textContent='Selecione SMELT-Base-Android.apk.'})();
+ (async()=>{try{const r=await fetch('/native-builder/base.apk');if(r.ok){await setBase(new Uint8Array(await r.arrayBuffer()));return}}catch{}if(!base){$('apkBaseState').textContent='Selecione SMELT-Base-Android.apk.';$('apkBaseManual').open=true}})();
  $('apkForm').onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;$('apkBuild').disabled=true;$('apkDownload').hidden=true;if(output){URL.revokeObjectURL(output);output=null}
  try{
   Z.ok(base,'Selecione a base Android.');const f=$('apkSource').files[0],name=$('apkName').value.trim(),id=$('apkId').value.trim(),version=$('apkVersion').value.trim(),build=Number($('apkCode').value);
@@ -92,7 +128,7 @@ const ENGINE=function engine(){
   const pub='assets/public/',fixed=base.filter(x=>!['AndroidManifest.xml','resources.arsc','assets/capacitor.config.json'].includes(x.name)&&!/^META-INF\/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$/i.test(x.name)&&(!x.name.startsWith(pub)||[pub,pub+'cordova.js',pub+'cordova_plugins.js'].includes(x.name)));
   status('Personalizando aplicativo Android...');
   const m=manifest(await unpack(base.find(x=>x.name==='AndroidManifest.xml')),name,id,version,build),r=resources(await unpack(base.find(x=>x.name==='resources.arsc')),id);
-  const entries=[...fixed,Z.stored('AndroidManifest.xml',m),Z.stored('resources.arsc',r),Z.stored('assets/capacitor.config.json',JSON.stringify({appId:id,appName:name,webDir:'www',server:{androidScheme:'https'}})),...assets.map(x=>({...x,name:pub+x.name}))];
-  const blob=await sign(entries);output=URL.createObjectURL(blob);const a=$('apkDownload');a.href=output;a.download=id+'-'+version+'.apk';a.hidden=false;status('APK gerado e assinatura verificada localmente · '+(blob.size/1048576).toFixed(2)+' MiB. Teste a instalação no Android.');
+  const newIcons=await createIcons(),iconPaths=new Set(newIcons.map(x=>x.name));const entries=[...fixed.filter(x=>!iconPaths.has(x.name)),...newIcons,Z.stored('AndroidManifest.xml',m),Z.stored('resources.arsc',r),Z.stored('assets/capacitor.config.json',JSON.stringify({appId:id,appName:name,webDir:'www',server:{androidScheme:'https'}})),...assets.map(x=>({...x,name:pub+x.name}))];
+  const blob=await sign(entries,id);output=URL.createObjectURL(blob);const a=$('apkDownload');a.href=output;a.download=id+'-'+version+'.apk';a.hidden=false;status('APK gerado e assinatura verificada localmente · '+(blob.size/1048576).toFixed(2)+' MiB. '+($('apkKeyMode').value==='new'?'Salve o backup criptografado antes de sair. ':'')+'Teste no Android.');$('apkKeyPassword').value='';
  }catch(e){status(e.message||'Falha ao gerar APK.')}finally{busy=false;$('apkBuild').disabled=!base}};
 })();
