@@ -38,7 +38,7 @@ const ENGINE=function engine(){
  async function certificate(keys,spki){
   const alg=fromHex('300d06092a864886f70d01010b0500'),dn=der(0x30,der(0x31,der(0x30,fromHex('0603550403'),der(0x0c,enc.encode('SMELT Local Test')))));
   const serial=crypto.getRandomValues(new Uint8Array(16));serial[0]=(serial[0]&127)||1;
-  const date=d=>d.toISOString().replace(/[-:]/g,'').replace(/\.\d{3}Z$/,'Z');
+  const date=d=>d.toISOString().replace(/[-:T]/g,'').replace(/\.\d{3}Z$/,'Z');
   const validity=der(0x30,der(0x18,enc.encode(date(new Date(Date.now()-86400000)))),der(0x18,enc.encode(date(new Date(Date.now()+3650*86400000)))));
   const tbs=der(0x30,der(0xa0,der(0x02,one(2))),der(0x02,serial),alg,dn,validity,dn,spki);
   const sig=new Uint8Array(await crypto.subtle.sign(algorithm.name,keys.privateKey,tbs));Z.ok(await crypto.subtle.verify(algorithm.name,keys.publicKey,sig,tbs),'Falha na assinatura do certificado.');
