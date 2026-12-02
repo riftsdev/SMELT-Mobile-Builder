@@ -14,12 +14,14 @@ allowed={".html",".htm",".css",".js",".mjs",".json",".png",".jpg",".jpeg",".webp
 limit=64*1024*1024
 if url:
     u=urllib.parse.urlsplit(url)
-    if u.scheme!="https" or u.netloc!="github.com" or not re.fullmatch(r"/riftsdev/[A-Za-z0-9_.-]+/releases/download/[^/]+/[^/]+\.(zip|html)",u.path,re.I) or u.query or u.fragment:
-        raise SystemExit("Use a public ZIP or HTML GitHub Release asset in riftsdev repositories.")
+    github_ok=u.netloc=="github.com" and re.fullmatch(r"/riftsdev/[A-Za-z0-9_.-]+/releases/download/[^/]+/[^/]+\.(zip|html)",u.path,re.I)
+    smelt_ok=u.netloc=="smelt.kg-digital-studio.workers.dev" and re.fullmatch(r"/mobile-source/[a-f0-9-]{36}\.(zip|html)",u.path)
+    if u.scheme!="https" or not (github_ok or smelt_ok) or u.query or u.fragment:
+        raise SystemExit("Use a public SMELT source or riftsdev GitHub Release asset.")
     class Redirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self,req,fp,code,msg,headers,newurl):
             n=urllib.parse.urlsplit(newurl)
-            if n.scheme!="https" or n.netloc not in ("github.com","release-assets.githubusercontent.com","objects.githubusercontent.com"):
+            if smelt_ok or n.scheme!="https" or n.netloc not in ("github.com","release-assets.githubusercontent.com","objects.githubusercontent.com"):
                 raise ValueError("Unexpected download host")
             return super().redirect_request(req,fp,code,msg,headers,newurl)
     target=work/"input"
