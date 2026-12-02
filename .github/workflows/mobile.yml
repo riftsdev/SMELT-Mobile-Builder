@@ -1,7 +1,21 @@
 name: SMELT Mobile Builder
+run-name: SMELT Mobile ${{ inputs.job_id || 'demo' }}
 on:
   workflow_dispatch:
     inputs:
+      job_id:
+        description: Identificador interno SMELT (opcional)
+        type: string
+        required: false
+      orientation:
+        description: Orientacao
+        type: choice
+        options: [auto, portrait, landscape]
+        default: auto
+      fullscreen:
+        description: Tela cheia
+        type: boolean
+        default: false
       app_name:
         description: Nome do aplicativo
         default: SMELT Demo
@@ -33,6 +47,8 @@ env:
   APP_NAME: ${{ inputs.app_name || 'SMELT Demo' }}
   APP_ID: ${{ inputs.app_id || 'com.smelt.demo' }}
   SOURCE_URL: ${{ inputs.source_url || '' }}
+  ORIENTATION: ${{ inputs.orientation || 'auto' }}
+  FULLSCREEN: ${{ inputs.fullscreen || false }}
 jobs:
   android:
     if: github.event_name == 'push' || inputs.platform != 'ios'
@@ -57,6 +73,11 @@ jobs:
           npm install --save-exact @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
           npx cap add android
           npx cap sync android
+      - name: Configure native options
+        run: |
+          python3 -m venv "$RUNNER_TEMP/smelt-venv"
+          if [ -f build-app/www/smelt-icon.png ]; then "$RUNNER_TEMP/smelt-venv/bin/pip" install Pillow==11.3.0; fi
+          "$RUNNER_TEMP/smelt-venv/bin/python" scripts/configure_native.py android
       - name: Build debug APK
         working-directory: build-app/android
         run: |
@@ -91,6 +112,11 @@ jobs:
           npm install --save-exact @capacitor/core@7 @capacitor/cli@7 @capacitor/ios@7
           npx cap add ios
           npx cap sync ios
+      - name: Configure native options
+        run: |
+          python3 -m venv "$RUNNER_TEMP/smelt-venv"
+          if [ -f build-app/www/smelt-icon.png ]; then "$RUNNER_TEMP/smelt-venv/bin/pip" install Pillow==11.3.0; fi
+          "$RUNNER_TEMP/smelt-venv/bin/python" scripts/configure_native.py ios
       - name: Build unsigned device app and IPA
         working-directory: build-app/ios/App
         run: |
