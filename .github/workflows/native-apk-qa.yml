@@ -1,0 +1,37 @@
+name: Native APK verifier
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/native-apk-qa.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: SMELT-Android-APK
+          run-id: 46926826028
+          github-token: ${{ github.token }}
+          path: base
+      - name: Run identical browser builder in Node
+        run: node tests/native-android-qa.cjs base/SMELT-Android-debug.apk
+      - name: Verify APK with Android SDK
+        run: |
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          "$BT/apksigner" verify --min-sdk-version 24 --verbose --print-certs QA.apk
+          "$BT/zipalign" -c -v 4 QA.apk > /tmp/zipalign.txt
+          "$BT/aapt" dump badging QA.apk | tee /tmp/badging.txt
+          grep -F "package: name='com.smelt.qa' versionCode='2' versionName='1.2.3'" /tmp/badging.txt
+          grep -F "application-label:'SMELT QA'" /tmp/badging.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Native-APK-QA
+          path: QA.apk
