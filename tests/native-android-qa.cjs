@@ -1,0 +1,11 @@
+const fs=require('node:fs'),assert=require('node:assert/strict'),vm=require('node:vm');
+const nodes=new Map();global.document={getElementById(id){if(!nodes.has(id))nodes.set(id,{value:'',files:[],disabled:true,hidden:false,checked:false});return nodes.get(id)}};
+const $=id=>document.getElementById(id),base=fs.readFileSync(process.argv[2]);
+global.fetch=async()=>new Response(base,{status:200});
+let result;URL.createObjectURL=blob=>{result=blob;return 'blob:test'};
+vm.runInThisContext(fs.readFileSync('tests/native-android-browser.js','utf8'));
+(async()=>{for(let i=0;i<100&&$('apkBuild').disabled;i++)await new Promise(r=>setTimeout(r,50));assert.equal($('apkBuild').disabled,false,$('apkBaseState').textContent);
+$('apkSource').files=[new File(['<!doctype html><html><body>SMELT QA</body></html>'],'qa.html')];
+$('apkName').value='SMELT QA';$('apkId').value='com.smelt.qa';$('apkVersion').value='1.2.3';$('apkCode').value='2';
+await $('apkForm').onsubmit({preventDefault(){}});assert.ok(result,$('apkStatus').textContent);fs.writeFileSync('QA.apk',Buffer.from(await result.arrayBuffer()));console.log($('apkStatus').textContent);
+})().catch(e=>{console.error(e);process.exitCode=1});
